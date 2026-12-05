@@ -75,6 +75,9 @@ export default function Reports() {
       from = new Date(`${selectedMonth}-01T00:00:00`)
       to = new Date(from)
       to.setMonth(to.getMonth() + 1)
+      // 翌月1日の深夜〜営業終了時刻に会計された伝票（営業日ベースでは当月最終日扱い）も取得するためのバッファ。
+      // 実際に当月に属するかは後段で getBusinessDate ベースに絞り込む。
+      to.setDate(to.getDate() + 1)
     }
 
     const [{ data: sess }, { data: cancelled }] = await Promise.all([
@@ -120,9 +123,19 @@ export default function Reports() {
 
   const endTime = shopSettings?.business_end_time || '00:00'
 
+  // 月別タブは暦月でクエリした範囲にバッファ（前後）を含めているため、
+  // 営業日ベースで「選択した月」に属する伝票だけに絞り込む。
+  // （日別タブは grouped[selectedDate] で個別に絞り込むためここでは対象外）
+  const businessFilteredSessions = tab === 'monthly'
+    ? sessions.filter(s => getBusinessDate(s.ended_at, endTime).slice(0, 7) === selectedMonth)
+    : sessions
+  const businessFilteredCancelled = tab === 'monthly'
+    ? cancelledItems.filter(i => getBusinessDate(i.cancelled_at, endTime).slice(0, 7) === selectedMonth)
+    : cancelledItems
+
   // Group by business date
   const grouped = {}
-  sessions.forEach(s => {
+  businessFilteredSessions.forEach(s => {
     const d = getBusinessDate(s.ended_at, endTime)
     if (!grouped[d]) grouped[d] = []
     grouped[d].push(s)
@@ -234,7 +247,7 @@ export default function Reports() {
     ? (grouped[selectedDate] ? [selectedDate] : [])
     : Object.keys(grouped).sort()
 
-  const displaySessions = tab === 'daily' ? (grouped[selectedDate] || []) : sessions
+  const displaySessions = tab === 'daily' ? (grouped[selectedDate] || []) : businessFilteredSessions
   const allStats = calcStats(displaySessions)
 
   return (
@@ -429,13 +442,13 @@ export default function Reports() {
           <div className="bg-white rounded-xl shadow-sm overflow-hidden mt-4">
             <div className="px-4 py-3 border-b flex items-center justify-between">
               <h3 className="font-semibold text-gray-700">キャンセル履歴</h3>
-              {cancelledItems.length > 0 && (
+              {businessFilteredCancelled.length > 0 && (
                 <span className="text-sm text-red-500 font-medium">
-                  合計 ¥{cancelledItems.reduce((s, i) => s + i.unit_price * i.quantity, 0).toLocaleString()} ({cancelledItems.length}件)
+                  合計 ¥{businessFilteredCancelled.reduce((s, i) => s + i.unit_price * i.quantity, 0).toLocaleString()} ({businessFilteredCancelled.length}件)
                 </span>
               )}
             </div>
-            {cancelledItems.length === 0 ? (
+            {businessFilteredCancelled.length === 0 ? (
               <div className="text-center py-6 text-gray-400 text-sm">キャンセルはありません</div>
             ) : (
               <table className="w-full text-sm">
@@ -450,7 +463,7 @@ export default function Reports() {
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {cancelledItems.map(item => (
+                  {businessFilteredCancelled.map(item => (
                     <tr key={item.id} className="hover:bg-red-50">
                       <td className="px-4 py-2 text-gray-500">
                         {new Date(item.cancelled_at).toLocaleString('ja-JP', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
