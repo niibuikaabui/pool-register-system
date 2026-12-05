@@ -27,6 +27,25 @@ function nowTimeStr() {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+const PAGE_SIZE = 1000
+
+// Supabase/PostgRESTは1回のリクエストで最大1000件までしか返さないため、
+// range()でページングしてすべての行を取得する（期間を広く取ると1000件超のケースがある）。
+// 同じクエリビルダーを使い回すと range() の多重呼び出しが絡んで取得行が重複することがあるため、
+// ページごとに buildQuery() でクエリを新規に組み立て直す。
+async function fetchAllRows(buildQuery) {
+  let rows = []
+  let offset = 0
+  while (true) {
+    const { data } = await buildQuery().range(offset, offset + PAGE_SIZE - 1)
+    if (!data || data.length === 0) break
+    rows = rows.concat(data)
+    if (data.length < PAGE_SIZE) break
+    offset += PAGE_SIZE
+  }
+  return rows
+}
+
 export default function Reports() {
   const [tab, setTab] = useState('daily')
   const [sessions, setSessions] = useState([])
@@ -80,21 +99,29 @@ export default function Reports() {
       to.setDate(to.getDate() + 1)
     }
 
-    const [{ data: sess }, { data: cancelled }] = await Promise.all([
-      supabase
-        .from('sessions')
-        .select('*, tables(table_number), members(name)')
-        .eq('is_paid', true)
-        .gte('ended_at', from.toISOString())
-        .lt('ended_at', to.toISOString())
-        .order('ended_at'),
-      supabase
-        .from('order_items')
-        .select('*, menu_items(name), sessions(customer_type, guest_name, checked_by, table_id, tables(table_number), members(name))')
-        .not('cancelled_at', 'is', null)
-        .gte('cancelled_at', from.toISOString())
-        .lt('cancelled_at', to.toISOString())
-        .order('cancelled_at', { ascending: false }),
+    const [sess, cancelled] = await Promise.all([
+      fetchAllRows(() =>
+        supabase
+          .from('sessions')
+          .select('*, tables(table_number), members(name)')
+          .eq('is_paid', true)
+          .gte('ended_at', from.toISOString())
+          .lt('ended_at', to.toISOString())
+          // ended_atだけでは同値が並ぶことがあり、range()によるページングで
+          // 境界の行が重複/欠落するため、idを第2キーにして順序を一意にする
+          .order('ended_at')
+          .order('id')
+      ),
+      fetchAllRows(() =>
+        supabase
+          .from('order_items')
+          .select('*, menu_items(name), sessions(customer_type, guest_name, checked_by, table_id, tables(table_number), members(name))')
+          .not('cancelled_at', 'is', null)
+          .gte('cancelled_at', from.toISOString())
+          .lt('cancelled_at', to.toISOString())
+          .order('cancelled_at', { ascending: false })
+          .order('id')
+      ),
     ])
 
     // checked_by（auth.users ID）からスタッフ名を別途取得して紐づけ
